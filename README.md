@@ -4,7 +4,7 @@ Een kant-en-klaar HTML5-platformer gebouwd rond Jimmy's stream: military/Tarkov-
 
 ## 🎮 Spelen
 
-1. Open `jimmy-ops.html` in een browser (dubbelklik).
+1. Open `index.html` in een browser (dubbelklik).
 2. Druk op **SPATIE** of **ENTER** om te starten.
 
 ## ⌨️ Besturing
@@ -55,7 +55,7 @@ Voor Stream Deck of chat-moderators, cooldown 4 sec:
 
 ## 🖥 Stream-setup (OBS)
 
-1. **Bron → Browser** → pad naar `jimmy-ops.html` (1280×720, perfect voor OBS)
+1. **Bron → Browser** → pad naar `index.html` (1280×720, perfect voor OBS)
 2. of: speelscherm捕获 via display-capture + game in fullscreen (F11)
 3. Chat-interactie: noem in OBS-toolbar "Jimmy Ops" — viewers zien de HUD (HP, ammo, score, level)
 
@@ -68,7 +68,7 @@ Headless test: menu → start → run/spring/schiet → pickup → !nuke → win
 
 ## 🎨 Aanpassen
 
-Alle tuning zit bovenin `jimmy-ops.html`:
+Alle tuning zit bovenin `index.html`:
 - `LEVELS` array → platforms, mijnen, pickups, enemies, tank-positie per level
 - `GRAV`, `MOVE`, `JUMP` → physics-feel
 - `drawSoldier` / `drawMonster` / `drawTank` → visuals
