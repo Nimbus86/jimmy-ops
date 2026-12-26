@@ -1,0 +1,828 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="UTF-8">
+<title>JIMMY OPS — Stream Platformer</title>
+<style>
+  html,body{margin:0;padding:0;background:#0a0d08;height:100%;overflow:hidden;font-family:'Courier New',monospace;}
+  #wrap{display:flex;align-items:center;justify-content:center;height:100%;}
+  canvas{background:#11150e;box-shadow:0 0 60px #000;border:2px solid #2a3322;image-rendering:pixelated;}
+  #hint{position:fixed;bottom:6px;left:0;right:0;text-align:center;color:#5a6b4a;font-size:12px;letter-spacing:2px;}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="1280" height="720"></canvas></div>
+<div id="hint">WASD/BEVEN = bewegen · SPATIE/W = springen · LINKSMUIS/K = schieten · G = granaat · E = mijn ontmantelen · R = herladen · 1/2/3 = stream-events</div>
+<script>
+"use strict";
+// ============================================================
+//  JIMMY OPS — een stream-platformer
+//  Speel als Commander Jimmy door de gevechtszones:
+//  NPC-soldaten, monsters, granaatgoeroes, mijnen veld en
+//  een tank die je moet ontwijken of met granaten opslokken.
+// ============================================================
+const cv = document.getElementById("c");
+const ctx = cv.getContext("2d");
+const W = cv.width, H = cv.height;
+
+// ---------- input ----------
+const keys = {};
+let mouseX = 0, mouseY = 0, mouseDown = false;
+addEventListener("keydown", e => { keys[e.code] = true; if(["Space","ArrowUp","ArrowDown","KeyE","KeyG","KeyR"].includes(e.code)) e.preventDefault(); });
+addEventListener("keyup",   e => { keys[e.code] = false; });
+cv.addEventListener("mousemove", e => { const r = cv.getBoundingClientRect(); mouseX = (e.clientX-r.left)*(W/r.width); mouseY = (e.clientY-r.top)*(H/r.height); });
+cv.addEventListener("mousedown", e => { mouseDown = true; });
+cv.addEventListener("mouseup",   e => { mouseDown = false; });
+
+// ---------- audio (webaudio, geen files nodig) ----------
+let AC = null;
+function sfx(type){
+  try{
+    if(!AC) AC = new (window.AudioContext||window.webkitAudioContext)();
+    const t = AC.currentTime;
+    const o = AC.createOscillator(), g = AC.createGain();
+    o.connect(g); g.connect(AC.destination);
+    if(type==="shot"){ o.type="square"; o.frequency.setValueAtTime(880,t); o.frequency.exponentialRampToValueAtTime(220,t+0.07); g.gain.setValueAtTime(0.08,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.08); o.start(t); o.stop(t+0.09); }
+    else if(type==="boom"){ o.type="sawtooth"; o.frequency.setValueAtTime(120,t); o.frequency.exponentialRampToValueAtTime(30,t+0.4); g.gain.setValueAtTime(0.25,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.45); o.start(t); o.stop(t+0.5); }
+    else if(type==="hit"){ o.type="triangle"; o.frequency.setValueAtTime(200,t); o.frequency.exponentialRampToValueAtTime(80,t+0.12); g.gain.setValueAtTime(0.12,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.14); o.start(t); o.stop(t+0.15); }
+    else if(type==="defuse"){ o.type="sine"; o.frequency.setValueAtTime(440,t); o.frequency.linearRampToValueAtTime(880,t+0.15); g.gain.setValueAtTime(0.1,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.2); o.start(t); o.stop(t+0.22); }
+    else if(type==="reload"){ o.type="square"; o.frequency.setValueAtTime(300,t); o.frequency.setValueAtTime(500,t+0.08); g.gain.setValueAtTime(0.06,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.18); o.start(t); o.stop(t+0.2); }
+    else if(type==="jump"){ o.type="sine"; o.frequency.setValueAtTime(260,t); o.frequency.exponentialRampToValueAtTime(520,t+0.09); g.gain.setValueAtTime(0.05,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.1); o.start(t); o.stop(t+0.11); }
+    else if(type==="pickup"){ o.type="sine"; o.frequency.setValueAtTime(660,t); o.frequency.setValueAtTime(880,t+0.07); o.frequency.setValueAtTime(1100,t+0.14); g.gain.setValueAtTime(0.08,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.22); o.start(t); o.stop(t+0.24); }
+    else if(type==="clear"){ o.type="triangle"; o.frequency.setValueAtTime(440,t); o.frequency.setValueAtTime(554,t+0.12); o.frequency.setValueAtTime(659,t+0.24); o.frequency.setValueAtTime(880,t+0.36); g.gain.setValueAtTime(0.09,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.55); o.start(t); o.stop(t+0.6); }
+    else if(type==="event"){ o.type="square"; o.frequency.setValueAtTime(180,t); o.frequency.setValueAtTime(360,t+0.06); o.frequency.setValueAtTime(180,t+0.12); g.gain.setValueAtTime(0.07,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.25); o.start(t); o.stop(t+0.26); }
+  }catch(e){}
+}
+
+// ---------- helpers ----------
+const rand = (a,b)=>a+Math.random()*(b-a);
+const clamp=(v,a,b)=>v<a?a:(v>b?b:v);
+function aabb(a,b){ return a.x<b.x+b.w && a.x+a.w>b.x && a.y<b.y+b.h && a.y+a.h>b.y; }
+
+// ---------- level data ----------
+// platforms: [x,y,w,h]  · ground level y=640
+// mines: [x,y]  · enemies: {type:'soldier'|'monster', x,y}
+// tank: level-einde boss
+const LEVELS = [
+  { // LEVEL 1 — "Perimeter"
+    name:"OPERATIE: PERIMETER",
+    plats:[[0,640,900,80],[980,640,700,80],[1760,560,220,24],[2060,640,900,80],[3040,560,200,24],[3320,640,1200,80],[4600,560,240,24],[4920,640,900,80]],
+    mines:[[1200,626],[2200,626],[2400,626],[3600,626],[5100,626]],
+    pickups:[{type:'med',x:1550,y:616},{type:'ammo',x:2600,y:616},{type:'nade',x:3700,y:616}],
+    enemies:[{type:'soldier',x:1100,y:592},{type:'soldier',x:1500,y:592},{type:'soldier',x:2300,y:592},{type:'monster',x:2900,y:592},{type:'monster',x:3450,y:592},{type:'soldier',x:3900,y:592},{type:'soldier',x:4200,y:592},{type:'monster',x:5000,y:592},{type:'soldier',x:5200,y:592}],
+    tank:{x:5450, y:560},
+    playerStart:[80,560],
+    goalX:5650
+  },
+  { // LEVEL 2 — "Mijnenveld"
+    name:"OPERATIE: MIJNENVELD",
+    plats:[[0,640,700,80],[800,560,180,24],[1060,640,600,80],[1740,520,200,24],[2020,640,800,80],[2900,560,220,24],[3200,640,700,80],[3980,480,200,24],[4260,640,1400,80]],
+    mines:[[900,626],[1150,626],[1350,626],[1550,626],[2150,626],[2350,626],[2600,626],[3350,626],[3550,626],[3750,626],[4400,626],[4650,626],[4900,626],[5200,626]],
+    pickups:[{type:'med',x:1300,y:616},{type:'ammo',x:2450,y:616},{type:'nade',x:3600,y:616}],
+    enemies:[{type:'soldier',x:1250,y:592},{type:'monster',x:1900,y:472},{type:'soldier',x:2500,y:592},{type:'monster',x:3400,y:592},{type:'soldier',x:4500,y:592},{type:'monster',x:5000,y:592}],
+    tank:{x:5400, y:560},
+    playerStart:[80,560],
+    goalX:5620
+  },
+  { // LEVEL 3 — "Tank Convoy"
+    name:"OPERATIE: TANKCONVOY",
+    plats:[[0,640,1100,80],[1200,560,240,24],[1520,640,500,80],[2100,520,240,24],[2420,640,900,80],[3400,560,260,24],[3740,640,600,80],[4420,500,220,24],[4720,640,1500,80]],
+    mines:[[1300,546],[1650,626],[1850,626],[2550,626],[2800,626],[3050,626],[3850,626],[4050,626],[4850,626],[5100,626],[5400,626]],
+    pickups:[{type:'med',x:800,y:616},{type:'ammo',x:2800,y:616},{type:'nade',x:4000,y:616}],
+    enemies:[{type:'soldier',x:1600,y:592},{type:'monster',x:2200,y:472},{type:'soldier',x:2700,y:592},{type:'monster',x:3500,y:512},{type:'soldier',x:3900,y:592},{type:'monster',x:4900,y:592},{type:'soldier',x:5200,y:592}],
+    tank:{x:5750, y:560},
+    playerStart:[80,560],
+    goalX:5950
+  }
+];
+
+// ---------- game state ----------
+const G = {
+  state:"menu",           // menu | play | dead | levelclear | win
+  level:0, score:0, kills:0, defused:0,
+  time:0, shake:0,
+  cam:{x:0},
+  player:null, plats:[], mines:[], enemies:[], bullets:[], grenades:[], shells:[], explosions:[], tank:null, particles:[], pickups:[],
+  msg:"", msgT:0,
+  ngp:0,            // NEW GAME+-cyclus (0 = eerste run)
+  eventCool:0       // cooldown stream-events
+};
+
+// ---------- highscores (top 5) ----------
+const HIKEY="jimmyops_hi_v1";
+function loadHi(){ try{ return JSON.parse(localStorage.getItem(HIKEY))||[]; }catch(e){ return []; } }
+function saveHi(){
+  try{
+    const list=loadHi();
+    list.push({s:G.score,k:G.kills,d:G.defused,lv:G.level+1,ng:G.ngp});
+    list.sort((a,b)=>b.s-a.s);
+    localStorage.setItem(HIKEY, JSON.stringify(list.slice(0,5)));
+  }catch(e){}
+}
+
+function showMsg(t, dur){ G.msg=t; G.msgT=dur||2.5; }
+
+function loadLevel(i){
+  const L = LEVELS[i];
+  G.level = i;
+  G.plats = L.plats.map(p=>({x:p[0],y:p[1],w:p[2],h:p[3]}));
+  G.mines = L.mines.map(m=>({x:m[0],y:m[1],w:26,h:14,armed:true,defusing:0,blink:Math.random()*6.28}));
+  G.enemies = L.enemies.map(e=>({type:e.type,x:e.x,y:e.y,w:e.type==='monster'?34:30,h:e.type==='monster'?44:48,maxHp:(e.type==='monster'?3:2)+G.ngp,hp:(e.type==='monster'?3:2)+G.ngp,vx:0,vy:0,dir:Math.random()<0.5?-1:1,patrolX:e.x,cool:rand(0.5,2),hitT:0}));
+  G.pickups = (L.pickups||[]).map(pk=>({type:pk.type,x:pk.x,y:pk.y,w:22,h:20,taken:false,t:Math.random()*6.28}));
+  G.bullets=[]; G.grenades=[]; G.shells=[]; G.explosions=[]; G.particles=[];
+  G.tank = {x:L.tank.x,y:L.tank.y,w:150,h:80,hp:3+G.ngp,maxHp:3+G.ngp,dir:-1,cool:Math.max(0.9,2.2-G.ngp*0.25),hitT:0,alive:true};
+  G.player = {x:L.playerStart[0],y:L.playerStart[1],w:34,h:54,vx:0,vy:0,onGround:false,hp:100,ammo:30,reload:0,face:1,cool:0,inv:0,grenades:3,defuseT:0};
+  G.cam.x = 0;
+  showMsg(L.name, 3);
+}
+
+function newGame(){ G.score=0; G.kills=0; G.defused=0; loadLevel(0); G.state="play"; if(G.ngp>0) showMsg("NEW GAME+ "+(G.ngp)+" — vijand sterker!",3); }
+
+// ---------- physics ----------
+const GRAV = 0.55, MOVE = 0.9, MAXVX = 5.2, JUMP = -12.5, FRICTION = 0.82;
+
+function physics(e){
+  e.vy += GRAV;
+  e.x += e.vx; e.y += e.vy;
+  e.onGround = false;
+  for(const p of G.plats){
+    if(aabb(e,p)){
+      // resolve: van boven
+      if(e.vy>0 && e.y+e.h-e.vy <= p.y+6){ e.y = p.y-e.h; e.vy=0; e.onGround=true; }
+      else if(e.vy<0 && e.y-e.vy >= p.y+p.h-6){ e.y = p.y+p.h; e.vy=0.1; }
+      else if(e.vx>0){ e.x = p.x-e.w; }
+      else if(e.vx<0){ e.x = p.x+p.w; }
+    }
+  }
+  if(e.y > H+200){ e.hp = 0; }
+}
+
+// ---------- shooting ----------
+function shoot(){
+  const p = G.player;
+  if(p.cool>0 || p.reload>0 || p.ammo<=0) return;
+  p.ammo--; p.cool=0.16;
+  const bx = p.x+p.w/2, by = p.y+18;
+  const ang = Math.atan2(mouseY-by, (mouseX+G.cam.x)-bx);
+  const a = isFinite(ang)?ang:(p.face>0?0:Math.PI);
+  p.face = Math.cos(a)>=0?1:-1;
+  G.bullets.push({x:bx,y:by,vx:Math.cos(a)*13,vy:Math.sin(a)*13,life:1.2,friendly:true});
+  sfx("shot");
+  if(p.ammo<=0) startReload();
+}
+function startReload(){
+  const p=G.player;
+  if(p.reload>0||p.ammo>=30) return;
+  p.reload=1.1; sfx("reload");
+}
+function throwGrenade(){
+  const p=G.player;
+  if(p.grenades<=0) return;
+  p.grenades--;
+  const ang = Math.atan2(mouseY-(p.y+10), (mouseX+G.cam.x)-(p.x+p.w/2));
+  const a = isFinite(ang)?ang:-Math.PI/3*p.face;
+  G.grenades.push({x:p.x+p.w/2,y:p.y+8,vx:Math.cos(a)*9,vy:Math.sin(a)*9-5,life:1.6,friendly:true});
+  sfx("shot");
+}
+
+// ---------- stream-events (toetsen 1/2/3, of stuurbaar via Stream Deck) ----------
+function chatMine(){
+  const p=G.player;
+  G.eventCool=4; sfx("event");
+  const fx=clamp(p.x+p.face*280, 60, 5900);
+  let best=null;
+  for(const pl of G.plats){ if(fx>=pl.x && fx<=pl.x+pl.w){ if(!best||pl.y>best.y) best=pl; } }
+  const mx = best? fx : p.x+p.face*120;
+  const my = best? best.y-14 : 626;
+  G.mines.push({x:mx,y:my,w:26,h:14,armed:true,defusing:0,blink:0});
+  showMsg("CHAT-EVENT !mine — mijn gelegd!");
+}
+function chatNuke(){
+  G.eventCool=4; sfx("event");
+  const p=G.player;
+  let tx=p.x+p.face*300, bd=1e9;
+  for(const e of G.enemies){ const d=Math.abs(e.x-p.x); if(d<bd){bd=d;tx=e.x+e.w/2;} }
+  for(let i=0;i<5;i++) G.grenades.push({x:tx+rand(-130,130),y:-20-i*45,vx:0,vy:6,life:3,friendly:true});
+  showMsg("CHAT-EVENT !nuke — granatenregen!");
+}
+function chatHeal(){
+  const p=G.player;
+  G.eventCool=4; sfx("event");
+  p.hp=Math.min(100,p.hp+30);
+  showMsg("CHAT-EVENT !heal — +30 HP");
+}
+
+function explode(x,y,r,dmg,friendly){
+  G.explosions.push({x,y,r,t:0.45,max:0.45});
+  G.shake = Math.max(G.shake, 10);
+  sfx("boom");
+  for(let i=0;i<18;i++) G.particles.push({x,y,vx:rand(-6,6),vy:rand(-8,2),t:rand(0.3,0.7),c:i%2?"#ffb347":"#7a5a3a"});
+  // schade
+  const p=G.player;
+  if(friendly){
+    for(const e of G.enemies){ const dx=(e.x+e.w/2)-x, dy=(e.y+e.h/2)-y; if(dx*dx+dy*dy<r*r) hurtEnemy(e,dmg); }
+    if(G.tank.alive){ const dx=(G.tank.x+G.tank.w/2)-x, dy=(G.tank.y+G.tank.h/2)-y; if(dx*dx+dy*dy<(r+60)*(r+60)) hurtTank(dmg); }
+  } else {
+    const dx=(p.x+p.w/2)-x, dy=(p.y+p.h/2)-y;
+    if(dx*dx+dy*dy<r*r) hurtPlayer(dmg);
+  }
+}
+
+function hurtEnemy(e,dmg){
+  e.hp-=dmg; e.hitT=0.12; sfx("hit");
+  if(e.hp<=0){ e.dead=true; G.kills++; G.score+=e.type==='monster'?150:100; }
+}
+function hurtTank(dmg){
+  const t=G.tank;
+  t.hp-=dmg; t.hitT=0.2; sfx("hit");
+  if(t.hp<=0){ t.alive=false; explode(t.x+t.w/2,t.y+t.h/2,120,0,true); G.score+=500; showMsg("TANK UITGESCHAKELD!ruk → doel naar exit"); }
+}
+function hurtPlayer(dmg){
+  const p=G.player;
+  if(p.inv>0) return;
+  p.hp-=dmg; p.inv=0.8; sfx("hit");
+  if(p.hp<=0){ G.state="dead"; }
+}
+
+// ---------- enemy AI ----------
+function updateEnemies(dt){
+  const p=G.player;
+  for(const e of G.enemies){
+    if(e.dead) continue;
+    e.hitT-=dt;
+    const dx=(p.x+p.w/2)-(e.x+e.w/2), dy=(p.y+p.h/2)-(e.y+e.h/2);
+    const dist=Math.sqrt(dx*dx+dy*dy);
+    if(e.type==='soldier'){
+      e.cool-=dt;
+      if(dist<760 && e.cool<=0){
+        e.cool=1.0;
+        const a=Math.atan2(dy,dx);
+        G.bullets.push({x:e.x+e.w/2,y:e.y+16,vx:Math.cos(a)*7.5,vy:Math.sin(a)*7.5,life:1.6,friendly:false});
+        sfx("shot");
+      }
+      // advance richting speler als hij in bereik is, anders patrouille
+      if(dist<600){ e.vx = Math.sign(dx)*1.7; }
+      else { e.vx = e.dir*1.1; if(Math.abs(e.x-e.patrolX)>140) e.dir*=-1; }
+      if(e.x<10) e.dir=1; if(e.x>5900) e.dir=-1;
+    } else { // monster
+      if(dist<620){ e.vx = Math.sign(dx)*3.1; }
+      else { e.vx = e.dir*1.4; if(Math.abs(e.x-e.patrolX)>160) e.dir*=-1; }
+      if(aabb({x:e.x,y:e.y,w:e.w,h:e.h},{x:p.x,y:p.y,w:p.w,h:p.h}) && dist<620){ hurtPlayer(12+4*G.ngp); }
+    }
+    e.vy += GRAV;
+    e.x += e.vx; e.y += e.vy;
+    e.onGround=false;
+    for(const pl of G.plats){
+      if(aabb(e,pl)){
+        if(e.vy>0 && e.y+e.h-e.vy <= pl.y+6){ e.y=pl.y-e.h; e.vy=0; e.onGround=true; }
+        else if(e.vx>0){ e.x=pl.x-e.w; } else if(e.vx<0){ e.x=pl.x+pl.w; }
+      }
+    }
+    if(e.y>H+200){ e.dead=true; }
+  }
+  G.enemies = G.enemies.filter(e=>!e.dead);
+}
+
+// ---------- tank ----------
+function updateTank(dt){
+  const t=G.tank, p=G.player;
+  if(!t.alive) return;
+  t.hitT-=dt;
+  const dx=(p.x+p.w/2)-(t.x+t.w/2);
+  t.dir = dx>0?1:-1;
+  if(Math.abs(dx)>200) t.x += t.dir*0.8;
+  t.cool-=dt;
+  if(t.cool<=0 && Math.abs(dx)<1200){
+    t.cool=1.6;
+    const a=Math.atan2((p.y)-(t.y+20),(p.x)-(t.x+t.w/2));
+    G.shells.push({x:t.x+t.w/2+t.dir*70,y:t.y+24,vx:Math.cos(a)*6.5,vy:Math.sin(a)*6.5-3,life:3});
+    sfx("shot");
+  }
+}
+
+// ---------- mines ----------
+function updateMines(dt){
+  const p=G.player;
+  for(const m of G.mines){
+    if(!m.armed) continue;
+    m.blink+=dt*6;
+    const near = Math.abs((p.x+p.w/2)-(m.x+m.w/2))<40 && Math.abs((p.y+p.h)-(m.y+m.h))<30;
+    if(near && keys["KeyE"]){
+      m.defusing+=dt;
+      if(m.defusing>=1.4){ m.armed=false; G.defused++; G.score+=200; sfx("defuse"); showMsg("MIJN ONTMAANDELD +200"); }
+    } else m.defusing=0;
+    if(near && !keys["KeyE"] && m.defusing>0.2){ /* bijna ontmanteld: laat liggen */ }
+    // trigger: speler staat erop
+    if(aabb({x:p.x,y:p.y,w:p.w,h:p.h},m)){
+      m.armed=false;
+      explode(m.x+m.w/2,m.y,90,45,false);
+    }
+  }
+  G.mines = G.mines.filter(m=>m.armed||m.defusing>0);
+}
+
+// ---------- main update ----------
+function update(dt){
+  G.time+=dt;
+  if(G.msgT>0) G.msgT-=dt;
+  if(G.shake>0) G.shake-=dt*30;
+
+  const p=G.player;
+  if(G.state!=="play") return;
+
+  // speler
+  const left=keys["KeyA"]||keys["ArrowLeft"], right=keys["KeyD"]||keys["ArrowRight"];
+  if(left){ p.vx-=MOVE; p.face=-1; }
+  if(right){ p.vx+=MOVE; p.face=1; }
+  p.vx=clamp(p.vx*FRICTION,-MAXVX,MAXVX);
+  if((keys["Space"]||keys["KeyW"]||keys["ArrowUp"]) && p.onGround){ p.vy=JUMP; sfx("jump"); }
+  if(mouseDown || keys["KeyK"]) shoot();
+  if(keys["KeyG"]){ keys["KeyG"]=false; throwGrenade(); }
+  if(keys["KeyR"]){ keys["KeyR"]=false; startReload(); }
+  // stream-events (Stream Deck / chat-moderators): 1 = !mine, 2 = !nuke, 3 = !heal
+  if(G.eventCool>0) G.eventCool-=dt;
+  if(G.eventCool<=0){
+    if(keys["Digit1"]){ keys["Digit1"]=false; chatMine(); }
+    else if(keys["Digit2"]){ keys["Digit2"]=false; chatNuke(); }
+    else if(keys["Digit3"]){ keys["Digit3"]=false; chatHeal(); }
+  }
+  p.cool-=dt; p.inv-=dt;
+  if(p.reload>0){ p.reload-=dt; if(p.reload<=0){ p.ammo=30; } }
+  physics(p);
+  // pickups
+  for(const pk of G.pickups){
+    if(pk.taken) continue;
+    pk.t+=dt;
+    if(aabb({x:p.x,y:p.y,w:p.w,h:p.h},pk)){
+      pk.taken=true; sfx("pickup");
+      if(pk.type==='med'){ p.hp=Math.min(100,p.hp+30); showMsg("MEDKIT +30 HP"); G.score+=50; }
+      else if(pk.type==='ammo'){ p.ammo=30; p.reload=0; showMsg("MUNITIE VOL"); G.score+=50; }
+      else if(pk.type==='nade'){ p.grenades=Math.min(6,p.grenades+1); showMsg("GRANAAT +1"); G.score+=50; }
+    }
+  }
+  if(p.hp<=0 && G.state==="play"){ G.state="dead"; saveHi(); }
+
+  // camera
+  const targetCam = clamp(p.x+p.w/2-W/2, 0, 6400-W);
+  G.cam.x += (targetCam-G.cam.x)*0.12;
+
+  // bullets
+  for(const b of G.bullets){
+    b.x+=b.vx; b.y+=b.vy; b.life-=dt;
+    if(b.friendly){
+      for(const e of G.enemies){ if(aabb({x:b.x-2,y:b.y-2,w:4,h:4},e)){ hurtEnemy(e,1); b.life=0; } }
+      if(G.tank.alive && aabb({x:b.x-2,y:b.y-2,w:4,h:4},G.tank)){ hurtTank(1); b.life=0; }
+    } else {
+      if(aabb({x:b.x-2,y:b.y-2,w:4,h:4},p)){ hurtPlayer(10+3*G.ngp); b.life=0; }
+    }
+    for(const pl of G.plats){ if(aabb({x:b.x-2,y:b.y-2,w:4,h:4},pl)){ b.life=0; } }
+  }
+  G.bullets=G.bullets.filter(b=>b.life>0);
+
+  // granates
+  for(const g of G.grenades){
+    g.vy+=GRAV*0.8; g.x+=g.vx; g.y+=g.vy; g.life-=dt;
+    let boom=false;
+    for(const pl of G.plats){ if(aabb({x:g.x-4,y:g.y-4,w:8,h:8},pl)){ boom=true; g.vy=-Math.abs(g.vy)*0.4; g.vx*=0.6; g.y-=3; } }
+    if(g.life<=0) boom=true;
+    if(boom){ g.life=0; explode(g.x,g.y,110,3,true); }
+  }
+  G.grenades=G.grenades.filter(g=>g.life>0);
+
+  // shells (tank)
+  for(const s of G.shells){
+    s.vy+=GRAV*0.5; s.x+=s.vx; s.y+=s.vy; s.life-=dt;
+    if(s.y>H-40 || s.life<=0){ s.life=0; explode(s.x,Math.min(s.y,H-40),80,30,false); }
+  }
+  G.shells=G.shells.filter(s=>s.life>0);
+
+  // explosies & particles
+  for(const ex of G.explosions) ex.t-=dt;
+  G.explosions=G.explosions.filter(e=>e.t>0);
+  for(const pa of G.particles){ pa.x+=pa.vx; pa.y+=pa.vy; pa.vy+=0.3; pa.t-=dt; }
+  G.particles=G.particles.filter(pa=>pa.t>0);
+
+  updateEnemies(dt);
+  updateTank(dt);
+  updateMines(dt);
+
+  // level clear?
+  if(!G.tank.alive && p.x > LEVELS[G.level].goalX-200){
+    if(G.level>=LEVELS.length-1){ G.state="win"; G.score+=1000; sfx("clear"); saveHi(); }
+    else { G.state="levelclear"; sfx("clear"); }
+  }
+}
+
+// ---------- tekenen ----------
+function drawSoldier(x,y,w,h,face,flash,leg){
+  ctx.save();
+  ctx.translate(x,y);
+  // lichaam camo
+  ctx.fillStyle=flash?"#ff6b4a":"#5a6b3a";
+  ctx.fillRect(4,14,w-8,h-26);
+  // camo vlekken
+  ctx.fillStyle="#3f4d28";
+  ctx.fillRect(6,18,6,5); ctx.fillRect(14,26,7,5); ctx.fillRect(9,34,5,4);
+  // hoofd + helm
+  ctx.fillStyle=flash?"#ff8866":"#c9a27a";
+  ctx.fillRect(7,4,w-14,10);
+  ctx.fillStyle="#4a5530";
+  ctx.fillRect(5,1,w-10,7);
+  ctx.fillRect(4,6,w-8,3);
+  // wapen
+  ctx.fillStyle="#222";
+  const gx=face>0?w-4:-10;
+  ctx.fillRect(gx,18,14,4);
+  ctx.fillRect(face>0?gx+10:gx,16,4,3);
+  // benen (loop)
+  ctx.fillStyle="#3a4526";
+  const lo=Math.sin(leg)*4;
+  ctx.fillRect(6,h-12,7,12+ (lo>0?lo:0));
+  ctx.fillRect(w-13,h-12,7,12+(lo<0?-lo:0));
+  ctx.restore();
+}
+function drawJimmy(x,y,w,h,face,flash,leg){
+  // Tarkov-operator: helm + headset + vrij gezicht met baard & bril,
+  // plate carrier, rugzak en geweer.
+  ctx.save(); ctx.translate(x,y);
+  const F=face>=0?1:-1;
+  // rugzak (aan de rugkant)
+  ctx.fillStyle=flash?"#8a4a3a":"#4d4232";
+  ctx.fillRect(F>0?0:w-7,18,7,22);
+  ctx.fillStyle=flash?"#a05a4a":"#5a5040";
+  ctx.fillRect(F>0?1:w-6,20,5,8);
+  ctx.fillStyle="#2e281e";
+  ctx.fillRect(F>0?0:w-7,26,7,2);
+  // benen (loop-animatie)
+  const lo=Math.sin(leg)*4;
+  ctx.fillStyle=flash?"#c05a3a":"#3a4526";
+  ctx.fillRect(7,h-14,8,14+(lo>0?lo:0));
+  ctx.fillRect(w-15,h-14,8,14+(lo<0?-lo:0));
+  ctx.fillStyle="#222"; // boots
+  ctx.fillRect(7,h-4,8,4);
+  ctx.fillRect(w-15,h-4,8,4);
+  // torso + plate carrier
+  ctx.fillStyle=flash?"#ff6b4a":"#465233";
+  ctx.fillRect(5,16,w-10,h-30);
+  ctx.fillStyle=flash?"#ff8866":"#39442a";
+  ctx.fillRect(7,18,w-14,14);
+  ctx.fillStyle="#5a6b3a"; // mag-pouches
+  ctx.fillRect(9,24,5,6); ctx.fillRect(15,24,5,6); ctx.fillRect(21,24,5,6);
+  ctx.fillStyle="#2e281e"; // drager-strap
+  ctx.fillRect(7,17,w-14,2);
+  // hoofd — volledig vrij gezicht
+  ctx.fillStyle=flash?"#ffaa88":"#c9a27a";
+  ctx.fillRect(9,3,w-18,13);
+  // baard (kaak + kaken + snor)
+  ctx.fillStyle=flash?"#cc5533":"#3a2d22";
+  ctx.fillRect(9,10,w-18,6);
+  ctx.fillRect(9,7,3,6);
+  ctx.fillRect(w-12,7,3,6);
+  ctx.fillRect(12,9,w-24,2);
+  // helm (over het voorhoofd)
+  ctx.fillStyle=flash?"#ff8866":"#4a5530";
+  ctx.fillRect(7,0,w-14,6);
+  ctx.fillRect(6,3,w-12,3);
+  ctx.fillStyle="#222"; // NVG-mount vooraan
+  ctx.fillRect(F>0?w-11:8,1,3,5);
+  // headset: oor cups + mic-boom
+  ctx.fillStyle="#2b2b2b";
+  ctx.fillRect(6,6,4,6);
+  ctx.fillRect(w-10,6,4,6);
+  ctx.fillRect(F>0?w-12:6,12,8,2);
+  ctx.fillStyle="#444";
+  ctx.fillRect(F>0?w-13:5,11,3,4);
+  // bril (bovenop getekend, net boven de baard)
+  ctx.fillStyle="#111";
+  ctx.fillRect(10,7,5,4);
+  ctx.fillRect(w-15,7,5,4);
+  ctx.fillRect(12,8,w-24,1); // bruggetje
+  ctx.fillStyle="#7aa8cf"; // glans
+  ctx.fillRect(11,8,2,2);
+  ctx.fillRect(w-14,8,2,2);
+  // arm + geweer
+  ctx.fillStyle=flash?"#ff8866":"#465233";
+  ctx.fillRect(F>0?w-9:3,18,6,5);
+  ctx.fillStyle="#1c1c1c";
+  const gx=F>0?w-6:-16;
+  ctx.fillRect(gx,20,22,4);
+  ctx.fillRect(F>0?gx+4:gx+14,16,3,5);
+  ctx.fillRect(F>0?gx+2:gx+16,24,4,6);
+  ctx.restore();
+}
+function drawMonster(x,y,w,h,flash,leg){
+  ctx.save(); ctx.translate(x,y);
+  ctx.fillStyle=flash?"#ff4a6b":"#4a2a55";
+  ctx.fillRect(2,8,w-4,h-8);
+  ctx.fillStyle=flash?"#ff8899":"#6b3a77";
+  ctx.fillRect(6,0,w-12,12);
+  // ogen
+  ctx.fillStyle="#ffdd33";
+  ctx.fillRect(8,4,4,4); ctx.fillRect(w-12,4,4,4);
+  // klauwen
+  ctx.fillStyle="#2a1a33";
+  const lo=Math.sin(leg)*3;
+  ctx.fillRect(0,h-10+lo,8,10); ctx.fillRect(w-8,h-10-lo,8,10);
+  ctx.restore();
+}
+function drawTank(t){
+  ctx.save(); ctx.translate(t.x,t.y);
+  const f=t.hitT>0;
+  // rupsen
+  ctx.fillStyle="#222"; ctx.fillRect(0,t.h-18,t.w,18);
+  ctx.fillStyle="#444";
+  for(let i=0;i<6;i++) ctx.fillRect(8+i*24,t.h-15,14,12);
+  // romp
+  ctx.fillStyle=f?"#ff6b4a":"#4a5530";
+  ctx.fillRect(6,18,t.w-12,t.h-36);
+  // toren
+  ctx.fillStyle=f?"#ff8866":"#5a6b3a";
+  ctx.fillRect(34,0,70,22);
+  // loop
+  ctx.fillStyle="#333";
+  const dir=t.dir>0?1:-1;
+  ctx.fillRect(dir>0?100:0,6,60,8);
+  // ster
+  ctx.fillStyle="#d9c9a0";
+  ctx.font="14px monospace";
+  ctx.fillText("★",60,36);
+  ctx.restore();
+}
+
+function render(){
+  ctx.save();
+  if(G.shake>0) ctx.translate(rand(-G.shake,G.shake),rand(-G.shake,G.shake));
+  ctx.clearRect(-20,-20,W+40,H+40);
+
+  // achtergrond: gradient lucht + bergen
+  const sky=ctx.createLinearGradient(0,0,0,H);
+  sky.addColorStop(0,"#1a2410"); sky.addColorStop(0.6,"#2a3318"); sky.addColorStop(1,"#151a0e");
+  ctx.fillStyle=sky; ctx.fillRect(0,0,W,H);
+  // bergen (parallax)
+  ctx.fillStyle="#1e2612";
+  const px=-G.cam.x*0.3;
+  for(let i=0;i<8;i++){
+    const bx=(px+i*420)%(8*420)-200;
+    ctx.beginPath(); ctx.moveTo(bx,520); ctx.lineTo(bx+180,320); ctx.lineTo(bx+360,520); ctx.fill();
+  }
+  ctx.fillStyle="#242e15";
+  const px2=-G.cam.x*0.5;
+  for(let i=0;i<10;i++){
+    const bx=(px2+i*340)%(10*340)-160;
+    ctx.beginPath(); ctx.moveTo(bx,600); ctx.lineTo(bx+140,420); ctx.lineTo(bx+280,600); ctx.fill();
+  }
+  // bomen silhouet
+  ctx.fillStyle="#181f0d";
+  const px3=-G.cam.x*0.7;
+  for(let i=0;i<16;i++){
+    const bx=(px3+i*260)%(16*260)-100;
+    ctx.fillRect(bx,560,10,80);
+    ctx.beginPath(); ctx.moveTo(bx-18,570); ctx.lineTo(bx+5,500); ctx.lineTo(bx+28,570); ctx.fill();
+  }
+
+  ctx.translate(-G.cam.x,0);
+
+  // platforms
+  for(const p of G.plats){
+    ctx.fillStyle="#3a3226";
+    ctx.fillRect(p.x,p.y,p.w,p.h);
+    ctx.fillStyle="#4d4232";
+    ctx.fillRect(p.x,p.y,p.w,6);
+    // planken textuur
+    ctx.fillStyle="#2e281e";
+    for(let i=0;i<p.w;i+=42) ctx.fillRect(p.x+i,p.y+8,2,p.h-8);
+  }
+
+  // doelpunt-.markering
+  if(G.state==="play" && !G.tank.alive){
+    const gx=LEVELS[G.level].goalX;
+    ctx.fillStyle="rgba(120,200,90,0.25)";
+    ctx.fillRect(gx-30,400,60,240);
+    ctx.fillStyle="#8ecf6a";
+    ctx.font="bold 16px monospace";
+    ctx.fillText("EXTRACTIE",gx-34,390);
+  }
+
+  // pickups
+  for(const pk of G.pickups){
+    if(pk.taken) continue;
+    const bob=Math.sin(pk.t*3)*3;
+    const col = pk.type==='med' ? "#6abf4a" : pk.type==='ammo' ? "#c9b47a" : "#7aa8cf";
+    ctx.fillStyle="rgba(0,0,0,0.4)"; ctx.fillRect(pk.x-2,pk.y-2+bob,pk.w+4,pk.h+4);
+    ctx.fillStyle=col; ctx.fillRect(pk.x,pk.y+bob,pk.w,pk.h);
+    ctx.fillStyle="#101408"; ctx.font="bold 12px monospace";
+    ctx.fillText(pk.type==='med'?"+":pk.type==='ammo'?"A":"G", pk.x+7, pk.y+15+bob);
+  }
+
+  // mijnen
+  for(const m of G.mines){
+    const on=Math.sin(m.blink)>0;
+    ctx.fillStyle="#333";
+    ctx.fillRect(m.x,m.y+6,m.w,m.h-6);
+    ctx.fillStyle=on?"#ff3b3b":"#7a2a2a";
+    ctx.beginPath(); ctx.arc(m.x+m.w/2,m.y+6,6,0,6.28); ctx.fill();
+    if(m.defusing>0){
+      ctx.strokeStyle="#8ecf6a"; ctx.lineWidth=3;
+      ctx.beginPath(); ctx.arc(m.x+m.w/2,m.y+2,14,-1.57,-1.57+6.28*(m.defusing/1.4)); ctx.stroke();
+    }
+    if(m.defusing>0.1){
+      ctx.fillStyle="#8ecf6a"; ctx.font="10px monospace";
+      ctx.fillText("ONTMANTELEN...",m.x-18,m.y-8);
+    }
+  }
+
+  // enemies
+  for(const e of G.enemies){
+    if(e.type==='soldier') drawSoldier(e.x,e.y,e.w,e.h,e.dir,e.hitT>0,G.time*8);
+    else drawMonster(e.x,e.y,e.w,e.h,e.hitT>0,G.time*10);
+    // hp balkje
+    ctx.fillStyle="#000"; ctx.fillRect(e.x,e.y-8,e.w,4);
+    ctx.fillStyle="#cf5a4a"; ctx.fillRect(e.x,e.y-8,e.w*clamp(e.hp/e.maxHp,0,1),4);
+  }
+
+  // tank
+  if(G.tank && G.tank.alive) drawTank(G.tank);
+
+  // granates
+  ctx.fillStyle="#5a6b3a";
+  for(const g of G.grenades){ ctx.beginPath(); ctx.arc(g.x,g.y,5,0,6.28); ctx.fill(); }
+  // shells
+  ctx.fillStyle="#ff8855";
+  for(const s of G.shells){ ctx.beginPath(); ctx.arc(s.x,s.y,6,0,6.28); ctx.fill(); }
+  // bullets
+  for(const b of G.bullets){
+    ctx.fillStyle=b.friendly?"#ffe27a":"#ff6b4a";
+    ctx.fillRect(b.x-2,b.y-2,5,5);
+  }
+  // explosies
+  for(const ex of G.explosions){
+    const k=1-ex.t/ex.max;
+    ctx.globalAlpha=1-k;
+    ctx.fillStyle="#ffb347";
+    ctx.beginPath(); ctx.arc(ex.x,ex.y,ex.r*k,0,6.28); ctx.fill();
+    ctx.fillStyle="#fff2c0";
+    ctx.beginPath(); ctx.arc(ex.x,ex.y,ex.r*k*0.5,0,6.28); ctx.fill();
+    ctx.globalAlpha=1;
+  }
+  // particles
+  for(const pa of G.particles){ ctx.fillStyle=pa.c; ctx.fillRect(pa.x,pa.y,3,3); }
+
+  // speler
+  const p=G.player||{hp:100,ammo:30,reload:0,grenades:0};
+  if(G.player && (G.state==="play"||G.state==="levelclear"||G.state==="win")){
+    if(p.inv>0 && Math.floor(G.time*14)%2===0){ /* flits transparant */ }
+    else drawJimmy(p.x,p.y,p.w,p.h,p.face,false,G.time*10);
+  }
+
+  ctx.restore();
+
+  // ---------- HUD ----------
+  // HP
+  ctx.fillStyle="rgba(0,0,0,0.55)"; ctx.fillRect(16,16,240,64);
+  ctx.strokeStyle="#5a6b4a"; ctx.strokeRect(16,16,240,64);
+  ctx.fillStyle="#8ecf6a"; ctx.font="bold 13px monospace";
+  ctx.fillText("COMMANDER JIMMY",26,34);
+  ctx.fillStyle="#2a3322"; ctx.fillRect(26,42,180,12);
+  ctx.fillStyle=p.hp>40?"#6abf4a":"#cf4a3a"; ctx.fillRect(26,42,180*clamp(p.hp/100,0,1),12);
+  ctx.fillStyle="#c9b47a"; ctx.font="11px monospace";
+  ctx.fillText("AMMO "+p.ammo+"/30"+(p.reload>0?"  HERLADEN...":""),26,68);
+  ctx.fillText("GRANATEN: "+p.grenades,150,68);
+  if(G.eventCool>0){
+    ctx.fillStyle="#5a6b4a"; ctx.font="10px monospace";
+    ctx.fillText("EVENTS: "+Math.ceil(G.eventCool)+"s",216,42);
+  }
+  // score
+  ctx.fillStyle="rgba(0,0,0,0.55)"; ctx.fillRect(W-256,16,240,64);
+  ctx.strokeStyle="#5a6b4a"; ctx.strokeRect(W-256,16,240,64);
+  ctx.fillStyle="#c9b47a"; ctx.font="bold 13px monospace";
+  ctx.textAlign="right";
+  ctx.fillText("SCORE "+G.score,W-26,36);
+  ctx.fillText("LEVEL "+(G.level+1)+"/"+LEVELS.length+(G.ngp>0?"  NG+"+G.ngp:""),W-26,54);
+  ctx.fillText("KILLS "+G.kills+"  MIJNEN "+G.defused,W-26,70);
+  ctx.textAlign="left";
+  // tank HP
+  if(G.tank && G.tank.alive){
+    ctx.fillStyle="rgba(0,0,0,0.55)"; ctx.fillRect(W/2-120,16,240,34);
+    ctx.strokeStyle="#cf5a4a"; ctx.strokeRect(W/2-120,16,240,34);
+    ctx.fillStyle="#cf5a4a"; ctx.font="bold 12px monospace"; ctx.textAlign="center";
+    ctx.fillText("★ TANK — HP "+G.tank.hp+"/"+G.tank.maxHp,W/2,37);
+    ctx.textAlign="left";
+  }
+  // boodschap
+  if(G.msgT>0){
+    ctx.fillStyle="rgba(0,0,0,0.6)"; ctx.fillRect(W/2-300,90,600,44);
+    ctx.strokeStyle="#8ecf6a"; ctx.strokeRect(W/2-300,90,600,44);
+    ctx.fillStyle="#e8f0d8"; ctx.font="bold 20px monospace"; ctx.textAlign="center";
+    ctx.fillText(G.msg,W/2,118); ctx.textAlign="left";
+  }
+
+  // ---------- schermen ----------
+  if(G.state==="menu"){
+    ctx.fillStyle="rgba(5,8,4,0.92)"; ctx.fillRect(0,0,W,H);
+    ctx.textAlign="center";
+    ctx.fillStyle="#8ecf6a"; ctx.font="bold 64px monospace";
+    ctx.fillText("JIMMY OPS",W/2,200);
+    ctx.fillStyle="#c9b47a"; ctx.font="20px monospace";
+    ctx.fillText("— STREAM PLATFORMER —",W/2,240);
+    //Jimmy-preview: groot getekende sprite links van de titel
+    ctx.save(); ctx.translate(W/2-360,130); ctx.scale(2.4,2.4);
+    drawJimmy(0,0,34,54,1,false,G.time*3);
+    ctx.restore();
+    ctx.fillStyle="#e8f0d8"; ctx.font="16px monospace";
+    const lines=[
+      "Speel als Commander Jimmy door 3 gevechtszones.",
+      "Schiet NPC-soldaten & monsters neer.",
+      "Ontmantel mijnen met [E] (1,4 sec vasthouden).",
+      "Gebruik granaten [G] om de TANK uit te schakelen (3 treffers).",
+      "Ontwijk tank-schoten! Vermijd exploderende mijnen.",
+      "",
+      "BESTURING:",
+      "WASD / PIJLTJES = bewegen   ·   SPATIE/W = springen",
+      "MUIS / K = schieten   ·   G = granaat   ·   E = ontmantelen   ·   R = herladen",
+      "",
+      "STREAM-EVENTS: [1] !mine   [2] !nuke   [3] !heal",
+      "",
+      "Druk op [SPATIE] of [ENTER] om te starten"
+    ];
+    let y=320;
+    for(const l of lines){ ctx.fillText(l,W/2,y); y+=28; }
+    // highscore-listje rechts
+    const hi=loadHi();
+    if(hi.length){
+      ctx.textAlign="left";
+      ctx.fillStyle="rgba(0,0,0,0.5)"; ctx.fillRect(W-380,300,350,60+hi.length*24);
+      ctx.strokeStyle="#c9b47a"; ctx.strokeRect(W-380,300,350,60+hi.length*24);
+      ctx.fillStyle="#c9b47a"; ctx.font="bold 16px monospace";
+      ctx.fillText("★ HIJESTE SCORES",W-362,328);
+      ctx.font="13px monospace"; ctx.fillStyle="#e8f0d8";
+      let hy=352;
+      hi.forEach((h,i)=>{ ctx.fillText((i+1)+". "+String(h.s).padStart(6)+"  Lv"+h.lv+(h.ng?" NG+"+h.ng:""),W-362,hy); hy+=24; });
+    }
+    ctx.textAlign="left";
+  }
+  else if(G.state==="dead"){
+    ctx.fillStyle="rgba(40,5,5,0.85)"; ctx.fillRect(0,0,W,H);
+    ctx.textAlign="center";
+    ctx.fillStyle="#ff5a4a"; ctx.font="bold 56px monospace";
+    ctx.fillText("KIA — JIMMY DOWN",W/2,300);
+    ctx.fillStyle="#e8f0d8"; ctx.font="18px monospace";
+    ctx.fillText("Score: "+G.score+"   Kills: "+G.kills+"   Mijnen: "+G.defused+(G.ngp>0?"   NEW GAME+ "+G.ngp:""),W/2,350);
+    ctx.fillText("Druk op [SPATIE] om opnieuw te beginnen",W/2,400);
+    ctx.textAlign="left";
+  }
+  else if(G.state==="levelclear"){
+    ctx.fillStyle="rgba(5,20,5,0.85)"; ctx.fillRect(0,0,W,H);
+    ctx.textAlign="center";
+    ctx.fillStyle="#8ecf6a"; ctx.font="bold 52px monospace";
+    ctx.fillText("ZONE GEREINIGD",W/2,300);
+    ctx.fillStyle="#e8f0d8"; ctx.font="18px monospace";
+    ctx.fillText("Score: "+G.score,W/2,350);
+    ctx.fillText("Druk op [SPATIE] voor volgende zone",W/2,400);
+    ctx.textAlign="left";
+  }
+  else if(G.state==="win"){
+    ctx.fillStyle="rgba(5,15,20,0.9)"; ctx.fillRect(0,0,W,H);
+    ctx.textAlign="center";
+    ctx.fillStyle="#ffd75a"; ctx.font="bold 56px monospace";
+    ctx.fillText("MISSIE VOLTOOID",W/2,280);
+    ctx.fillStyle="#8ecf6a"; ctx.font="22px monospace";
+    ctx.fillText(" Jimmy is de champion van de stream!",W/2,330);
+    ctx.fillStyle="#e8f0d8"; ctx.font="18px monospace";
+    ctx.fillText("Eindscore: "+G.score+"   Kills: "+G.kills+"   Mijnen ontmanteld: "+G.defused,W/2,380);
+    ctx.fillText("Druk op [SPATIE] voor NEW GAME+ (vijanden sterker, score telt mee)",W/2,430);
+    ctx.textAlign="left";
+  }
+}
+
+// ---------- game loop ----------
+let last=0, crashMsg="";
+function drawCrash(){
+  ctx.save();
+  ctx.fillStyle="rgba(60,0,0,0.9)"; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle="#ff6b4a"; ctx.font="bold 22px monospace"; ctx.textAlign="center";
+  ctx.fillText("SPIEL-FOUT (klik F12 voor details)",W/2,340);
+  ctx.font="14px monospace"; ctx.fillStyle="#e8f0d8";
+  ctx.fillText(crashMsg,W/2,375);
+  ctx.restore();
+}
+function loop(ts){
+  const dt=Math.min((ts-last)/1000,0.05); last=ts;
+  // menu/key states
+  if(G.state==="menu" && (keys["Space"]||keys["Enter"])){ keys["Space"]=keys["Enter"]=false; newGame(); }
+  else if(G.state==="dead" && keys["Space"]){ keys["Space"]=false; newGame(); }
+  else if(G.state==="levelclear" && keys["Space"]){ keys["Space"]=false; G.score+=250; loadLevel(G.level+1); G.state="play"; }
+  else if(G.state==="win" && keys["Space"]){ keys["Space"]=false; G.ngp++; newGame(); }
+  try{
+    update(dt);
+    render();
+  }catch(err){
+    crashMsg=String(err && err.message || err);
+    drawCrash();
+    console.error("JIMMY OPS crash:", err);
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
